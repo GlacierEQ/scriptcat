@@ -1,4 +1,5 @@
 import { regexToGlob } from "./regex_to_glob";
+import { isFirefox } from "./utils";
 
 export const enum RuleType {
   MATCH_INCLUDE = 1,
@@ -15,16 +16,16 @@ export const enum RuleTypeBit {
 
 export type URLRuleEntry = {
   ruleType: RuleType;
-  ruleContent: string | string[] | [string, string]; // 由於 cache 设计，ruleContent 不能含有 RegExp
+  ruleContent: string | string[] | [string, string]; // 由于 cache 设计，ruleContent 不能含有 RegExp
   ruleTag: string;
   patternString: string;
 };
 
 const URL_MATCH_CACHE_MAX_SIZE = 512; // 用来做简单缓存，512 算是足够大小应付需要。
 
-// 检查 @match @include @exclude 是否按照MV3的 match pattern
-// export 只用於测试，不要在外部直接引用 checkUrlMatch
-export function checkUrlMatch(s: string) {
+// 检查 @match @include @exclude @exclude-match 是否按照MV3的 match pattern
+// export 只用于测试，不要在外部直接引用 checkUrlMatch
+export const checkUrlMatch = (s: string): string[] | null => {
   s = s.trim();
 
   const idx1 = s.indexOf("://");
@@ -54,25 +55,33 @@ export function checkUrlMatch(s: string) {
     }
   }
   return extMatch;
-}
+};
 
-const globSplit = (text: string) => {
-  text = text.replace(/\*{2,}/g, "*"); // api定义的 glob * 是等价於 glob **
-  text = text.replace(/\*(\?+)/g, "$1*"); // "*????" 改成 "????*"，避免 backward 处理
-  return text.split(/([*?])/g);
+const globSplit = (text: string): string[] => {
+  const split = text.split(/([*?]{2,})/g);
+  for (let i = 1; i < split.length; i += 2) {
+    // "*????" 改成 "????*"，避免 backward 处理
+    // api定义的 glob * 是等价于 glob **
+    const p = split[i]; // **??**??**
+    const q = p.replace(/\*/g, ""); // ????
+    if (p !== q) split[i] = `${q}*`; // ????*
+  }
+  return split.join("").split(/([*?])/g);
 };
 
 export const extractUrlPatterns = (lines: string[]): URLRuleEntry[] => {
   const rules = [];
   for (const line of lines) {
-    const mt = /@(match|include|exclude)\s+([^\t\r\n]+?)([\r\n]|$)/.exec(line);
+    const mt = /@(match|include|exclude-match|exclude)\s+([^\t\r\n]+?)([\r\n]|$)/.exec(line);
     if (!mt) continue;
     const [_, tag0, content0] = mt;
     const tag = tag0;
+    // @exclude-match 是 @match 的排除版，取值按同一套 match pattern 规则处理
+    const isMatchPattern = tag === "match" || tag === "exclude-match";
     let content = content0;
     if (content.charAt(0) !== "/") {
-      if (tag === "match") {
-        // @match
+      if (isMatchPattern) {
+        // @match, @exclude-match
         let m: RegExpExecArray | null;
 
         if (content === "*") {
@@ -81,6 +90,20 @@ export const extractUrlPatterns = (lines: string[]): URLRuleEntry[] => {
           content = "*://*/";
         } else {
           m = /^(\*|[-a-z]+|http\*):\/\/(\*?[^*/:]*)(:[^*/]*)?/.exec(content);
+          if (!m) {
+            // 如不是正确 match pattern, 为了兼容 TM，尝试 fallback 处理
+            // 例如 "// @match www.youtube.com/*"
+            let tu;
+            try {
+              tu = new URL(`undefined-protocol://${content}`); // e.g. "undefined-protocol://example.com/*"
+            } catch (_e) {
+              // 尝试失败则不忽略 （例如 "undefined-protocol://hello-world^^" ）
+            }
+            if (tu?.protocol === "undefined-protocol:" && tu.hostname && tu.pathname) {
+              content = `*://${tu.hostname}${tu.pathname}${tu.search}`;
+              m = /^(\*|[-a-z]+|http\*):\/\/(\*?[^*/:]*)(:[^*/]*)?/.exec(content);
+            }
+          }
           // 若无法匹对，则表示该表达式应为错误match pattern格式，忽略处理。
           if (m) {
             // 特殊处理：自动除去 port (TM的行为是以下完全等价)
@@ -124,7 +147,7 @@ export const extractUrlPatterns = (lines: string[]): URLRuleEntry[] => {
         if (tldIdx > 0) {
           // 最短匹配*.tld/
           const left = content.substring(0, tldIdx);
-          // 斜线不能多於2个, 例如 https://www.hello.com/abc.tld/123
+          // 斜线不能多于2个, 例如 https://www.hello.com/abc.tld/123
           if (left.split("/").length <= 3) {
             const right = content.substring(tldIdx + 5);
             content = `${left}.??*/${right}`;
@@ -132,19 +155,19 @@ export const extractUrlPatterns = (lines: string[]): URLRuleEntry[] => {
         }
       }
       // 内部处理用
-      // 适用於 glob pattern 及 match pattern
+      // 适用于 glob pattern 及 match pattern
       if (content.includes("**")) {
         // SC内部处理不能处理多过一个以上连续星号
         content = content.replace(/\*{2,}/g, "*"); // glob * 修正
       }
     }
 
-    if (tag === "match") {
-      // match pattern
+    if (isMatchPattern) {
+      // match pattern；解析失败直接丢弃，不像 @exclude 那样退化成 glob/正则
       const mch = checkUrlMatch(content);
       if (!mch) continue;
       rules.push({
-        ruleType: RuleType.MATCH_INCLUDE,
+        ruleType: tag === "match" ? RuleType.MATCH_INCLUDE : RuleType.MATCH_EXCLUDE,
         ruleContent: mch,
         ruleTag: tag,
         patternString: content,
@@ -210,6 +233,16 @@ export const extractUrlPatterns = (lines: string[]): URLRuleEntry[] => {
   return rules;
 };
 
+/**
+ * 取 @match pattern 归一化后的网域部分：具体网域返回该网域，`*.example.com` 返回 `.example.com`，
+ * `*` 返回空字串，不是 match pattern 则返回 null。
+ * 用于判断一条 @match 是否只服务于某个具体网域（== host 时才是）。
+ */
+export const getMatchPatternHost = (pattern: string): string | null => {
+  const [rule] = extractUrlPatterns([`@match ${pattern}`]);
+  return rule ? (rule.ruleContent as string[])[1] : null;
+};
+
 export const toUniquePatternStrings = (x: URLRuleEntry[]) => {
   return [...new Set<string>(x.map((e: URLRuleEntry) => e.patternString))];
 };
@@ -246,7 +279,7 @@ export const isUrlMatch = (url: string, rule: URLRuleEntry) => {
   return ret;
 };
 
-function isUrlMatchPattern(s: string, m: string[]) {
+const isUrlMatchPattern = (s: string, m: string[]): boolean => {
   let url;
   try {
     url = new URL(s);
@@ -289,9 +322,9 @@ function isUrlMatchPattern(s: string, m: string[]) {
   // 用于处理类似 "http://example.com/path?" 这样的 URL，
   // 确保在其余部分匹配时，这类 URL 也会被认为是匹配。
   return idx === path.length || (idx === path.length - 1 && path[idx] === "?");
-}
+};
 
-function isUrlMatchGlob(s: string, gs: string[]) {
+const isUrlMatchGlob = (s: string, gs: string[]): boolean => {
   let hashPos = s.indexOf("#");
   if (hashPos >= 0) {
     const hashPos2 = s.indexOf("#", hashPos + 1);
@@ -354,13 +387,13 @@ function isUrlMatchGlob(s: string, gs: string[]) {
   // 用于处理类似 "http://example.com/path?" 这样的 URL，
   // 确保在其余部分匹配时，这类 URL 也会被认为是匹配。
   return idx === path.length || (idx === path.length - 1 && path[idx] === "?");
-}
+};
 
-function isUrlMatchRegEx(s: string, ruleContent: [string, string]) {
+const isUrlMatchRegEx = (s: string, ruleContent: [string, string]): boolean => {
   return new RegExp(ruleContent[0], ruleContent[1] || "i").test(s);
-}
+};
 
-export const addMatchesToGlobs = (matches: URLRuleEntry[], globs: string[]) => {
+export const addMatchesToGlobs = (matches: URLRuleEntry[], globs: string[]): void => {
   for (const rule of matches) {
     if (rule.ruleType !== 1) continue;
     const [scheme0, host, path] = rule.ruleContent as string[];
@@ -375,7 +408,7 @@ export const addMatchesToGlobs = (matches: URLRuleEntry[], globs: string[]) => {
   }
 };
 
-export const extractMatchPatternsFromGlobs = (globs: string[]) => {
+export const extractMatchPatternsFromGlobs = (globs: string[]): (string | null)[] => {
   return globs.map((glob) => {
     if (glob.startsWith("http*://")) {
       glob = `*://${glob.substring(8)}`;
@@ -389,7 +422,7 @@ export const extractMatchPatternsFromGlobs = (globs: string[]) => {
   });
 };
 
-export const extractSchemesOfGlobs = (globs: string[]) => {
+export const extractSchemesOfGlobs = (globs: string[]): string[] => {
   const set = new Set(["*://*/*"]);
   for (const glob of globs) {
     const m = /^([-\w]+):\/\//.exec(glob);
@@ -405,6 +438,22 @@ export const extractSchemesOfGlobs = (globs: string[]) => {
     }
   }
   return [...set];
+};
+
+// userScripts API 接受的 match pattern scheme；其余（chrome://、edge://、about: 等）注册时会抛 Invalid scheme，
+// 而批量注册是原子的，一个脚本出错会让整批失败。Firefox 的 manifest.MatchPattern 额外接受 ws/wss，Chromium 不接受
+const CHROMIUM_API_MATCH_SCHEMES = new Set(["*", "http", "https", "file", "ftp"]);
+const FIREFOX_API_MATCH_SCHEMES = new Set(["*", "http", "https", "file", "ftp", "ws", "wss"]);
+
+export const isApiSupportedMatchPattern = (pattern: string) =>
+  (isFirefox() ? FIREFOX_API_MATCH_SCHEMES : CHROMIUM_API_MATCH_SCHEMES).has(
+    pattern.substring(0, pattern.indexOf("://"))
+  );
+
+// 用户输入的 @match 值能否产生可注册的规则：解析失败的会被静默忽略，不支持的 scheme 会在注册时被丢弃
+export const isRegistrableMatchPattern = (pattern: string) => {
+  const [rule] = extractUrlPatterns([`@match ${pattern}`]);
+  return rule?.ruleType === RuleType.MATCH_INCLUDE && isApiSupportedMatchPattern(rule.patternString);
 };
 
 export const getApiMatchesAndGlobs = (scriptUrlPatterns: URLRuleEntry[]) => {
@@ -450,14 +499,14 @@ export const getApiMatchesAndGlobs = (scriptUrlPatterns: URLRuleEntry[]) => {
       }
 
       if (apiIncludeGlobs.includes(globPattern)) {
-        // 已存在，不重覆添加
+        // 已存在，不重复添加
         continue;
       }
       apiIncludeGlobs.push(globPattern);
     }
   }
 
-  // 由於有 glob pattern, 会先假设需要全域匹配，确保 UserScript API 的注入有效
+  // 由于有 glob pattern, 会先假设需要全域匹配，确保 UserScript API 的注入有效
   if (apiIncludeGlobs.length > 0 && !matchAll) matchAll = ["*://*/*"];
 
   // 为了改变现有的 match pattern, 现有的 match pattern 全部转换至 glob pattern, 并添加在目前的 globs
@@ -494,7 +543,52 @@ export const getApiMatchesAndGlobs = (scriptUrlPatterns: URLRuleEntry[]) => {
   }
 
   return {
-    matches: apiMatches, // primary
+    // 放在最后过滤：过滤后为空时调用方会不注册该脚本；若提前过滤，上面的逻辑会把空列表当成「无 match」退回 *://*/*
+    matches: apiMatches.filter(isApiSupportedMatchPattern), // primary
     includeGlobs: apiIncludeGlobs, // includeGlobs applied after matches
   };
+};
+
+export type EmbeddedURLRuleEntry = Pick<URLRuleEntry, "ruleType" | "ruleContent">;
+
+export const embeddedPatternChecker = (
+  url: string,
+  scriptUrlPatterns: EmbeddedURLRuleEntry[],
+  isUrlMatchPattern: (s: string, m: string[]) => boolean,
+  isUrlMatchGlob: (s: string, gs: string[]) => boolean,
+  isUrlMatchRegEx: (s: string, ruleContent: [string, string]) => boolean
+): boolean => {
+  // 这个会直接转换成Function代码于网页环境执行。请不要在这里引入任何外部代码
+  let included = false;
+  let excluded = false;
+  for (const rule of scriptUrlPatterns) {
+    switch (rule.ruleType) {
+      case RuleType.MATCH_INCLUDE:
+        included ||= isUrlMatchPattern(url, rule.ruleContent as string[]);
+        break;
+      case RuleType.MATCH_EXCLUDE:
+        excluded ||= isUrlMatchPattern(url, rule.ruleContent as string[]);
+        if (excluded) return false;
+        break;
+      case RuleType.GLOB_INCLUDE:
+        included ||= isUrlMatchGlob(url, rule.ruleContent as string[]);
+        break;
+      case RuleType.GLOB_EXCLUDE:
+        excluded ||= isUrlMatchGlob(url, rule.ruleContent as string[]);
+        if (excluded) return false;
+        break;
+      case RuleType.REGEX_INCLUDE:
+        included ||= isUrlMatchRegEx(url, rule.ruleContent as [string, string]);
+        break;
+      case RuleType.REGEX_EXCLUDE:
+        excluded ||= isUrlMatchRegEx(url, rule.ruleContent as [string, string]);
+        if (excluded) return false;
+        break;
+    }
+  }
+  return included;
+};
+
+export const embeddedPatternCheckerString = (url: string, patternArray: string): string => {
+  return `(${embeddedPatternChecker})(${url},${patternArray},${isUrlMatchPattern},${isUrlMatchGlob},${isUrlMatchRegEx})`;
 };

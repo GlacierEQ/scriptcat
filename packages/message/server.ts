@@ -4,14 +4,43 @@ import { connect, sendMessage } from "./client";
 import { ExtensionMessageConnect } from "./extension_message";
 import Logger from "@App/app/logger/logger";
 
-export class GetSender {
-  constructor(private sender: MessageConnect | RuntimeMessageSender) {}
+export const enum GetSenderType {
+  CONNECT = 1,
+  EXTCONNECT = 1 | 2,
+  RUNTIME = 4,
+}
+export interface IGetSender {
+  getType(): number;
+  isType(type: GetSenderType): boolean;
+  getSender(): RuntimeMessageSender | undefined;
+  getExtMessageSender(): ExtMessageSender;
+  getConnect(): MessageConnect | undefined;
+}
 
-  getSender(): RuntimeMessageSender {
+export class SenderConnect {
+  private readonly mType;
+  constructor(private sender: MessageConnect) {
     if (this.sender instanceof ExtensionMessageConnect) {
-      return this.sender.getPort().sender as RuntimeMessageSender;
+      this.mType = GetSenderType.EXTCONNECT;
+    } else {
+      this.mType = GetSenderType.CONNECT;
     }
-    return this.sender as RuntimeMessageSender;
+  }
+
+  getType() {
+    return this.mType;
+  }
+
+  isType(type: GetSenderType): boolean {
+    return (this.mType & type) === type;
+  }
+
+  getSender(): RuntimeMessageSender | undefined {
+    if (this.sender instanceof ExtensionMessageConnect) {
+      return this.sender.getPort().sender;
+    } else {
+      return undefined;
+    }
   }
 
   getExtMessageSender(): ExtMessageSender {
@@ -23,8 +52,50 @@ export class GetSender {
         frameId: con.sender?.frameId,
         documentId: con.sender?.documentId,
       };
+    } else {
+      return {
+        windowId: -1, // -1表示后台脚本
+        tabId: -1, // -1表示后台脚本
+        frameId: undefined,
+        documentId: undefined,
+      };
     }
+  }
+
+  getConnect(): MessageConnect {
+    return this.sender;
+  }
+}
+
+export class SenderRuntime {
+  private readonly mType;
+  constructor(private sender: RuntimeMessageSender) {
+    this.mType = GetSenderType.RUNTIME;
+  }
+
+  getType() {
+    return this.mType;
+  }
+
+  isType(type: GetSenderType): boolean {
+    return (this.mType & type) === type;
+  }
+
+  getSender(): RuntimeMessageSender {
+    return this.sender;
+  }
+
+  getExtMessageSender(): ExtMessageSender {
     const sender = this.sender as RuntimeMessageSender;
+    if (!sender) {
+      // postMessage 通道（如 Offscreen→SW）没有 RuntimeMessageSender
+      return {
+        windowId: -1,
+        tabId: -1,
+        frameId: undefined,
+        documentId: undefined,
+      };
+    }
     return {
       windowId: sender.tab?.windowId || -1, // -1表示后台脚本
       tabId: sender.tab?.id || -1, // -1表示后台脚本
@@ -33,14 +104,27 @@ export class GetSender {
     };
   }
 
-  getConnect(): MessageConnect {
-    return this.sender as MessageConnect;
+  getConnect(): undefined {
+    return undefined;
   }
 }
 
-type ApiFunction = (params: any, con: GetSender) => Promise<any> | void;
-type ApiFunctionSync = (params: any, con: GetSender) => any;
-type MiddlewareFunction = (params: any, con: GetSender, next: () => Promise<any> | any) => Promise<any> | any;
+type ApiFunction = (params: any, con: IGetSender) => Promise<any> | any | void;
+type ApiFunctionSync = (params: any, con: IGetSender) => any;
+type MiddlewareFunction = (params: any, con: IGetSender, next: () => Promise<any> | any) => Promise<any> | any;
+
+const formatErrorToClient = (e: any) => {
+  if (!e) return `${e}`;
+  if (typeof e?.message === "string") return e.message;
+  if (typeof e === "object") {
+    try {
+      return JSON.stringify(e);
+    } catch {
+      // ignored
+    }
+  }
+  return e.toString();
+};
 
 export class Server {
   private apiFunctionMap: Map<string, ApiFunction> = new Map();
@@ -48,7 +132,7 @@ export class Server {
   private logger = LoggerCore.getInstance().logger({ service: "messageServer" });
 
   constructor(
-    prefix: string,
+    private readonly prefix: string,
     msgReceiver: Message | Message[],
     private enableConnect: boolean = true
   ) {
@@ -83,13 +167,16 @@ export class Server {
   }
 
   on(name: string, func: ApiFunction) {
+    if (this.apiFunctionMap.has(name)) {
+      throw new Error(`duplicate message handler: ${this.prefix}/${name}`);
+    }
     this.apiFunctionMap.set(name, func);
   }
 
   private connectHandle(msg: string, params: any, con: MessageConnect) {
     const func = this.apiFunctionMap.get(msg);
     if (func) {
-      const ret = func(params, new GetSender(con));
+      const ret = func(params, new SenderConnect(con));
       if (ret) {
         if (ret instanceof Promise) {
           ret
@@ -97,7 +184,7 @@ export class Server {
               data && con.sendMessage({ code: 0, data });
             })
             .catch((e: Error) => {
-              con.sendMessage({ code: -1, message: e.message || e.toString() });
+              con.sendMessage({ code: -1, message: formatErrorToClient(e) });
               this.logger.error("connectHandle error", Logger.E(e));
             });
           return true;
@@ -113,12 +200,12 @@ export class Server {
     action: string,
     params: any,
     sendResponse: (response: any) => void,
-    sender?: RuntimeMessageSender
+    sender: RuntimeMessageSender
   ) {
     const func = this.apiFunctionMap.get(action);
     if (func) {
       try {
-        const ret = func(params, new GetSender(sender!));
+        const ret = func(params, new SenderRuntime(sender));
         if (ret instanceof Promise) {
           ret
             .then((data) => {
@@ -129,7 +216,7 @@ export class Server {
               }
             })
             .catch((e: Error) => {
-              sendResponse({ code: -1, message: e.message || e.toString() });
+              sendResponse({ code: -1, message: formatErrorToClient(e) });
               this.logger.error("messageHandle error", Logger.E(e));
             });
           return true;
@@ -137,7 +224,7 @@ export class Server {
           sendResponse({ code: 0, data: ret });
         }
       } catch (e: any) {
-        sendResponse({ code: -1, message: e.message || e.toString() });
+        sendResponse({ code: -1, message: formatErrorToClient(e) });
         this.logger.error("messageHandle error", Logger.E(e));
       }
     } else {
@@ -184,7 +271,7 @@ export class Group {
       this.server.on(fullName, func);
     } else {
       // 有中间件，需要包装处理函数
-      this.server.on(fullName, async (params: any, con: GetSender) => {
+      this.server.on(fullName, async (params: any, con: IGetSender) => {
         let index = 0;
 
         const next = async (): Promise<any> => {
@@ -211,23 +298,15 @@ export function forwardMessage(
   senderTo: MessageSend,
   middleware?: ApiFunctionSync
 ) {
-  const handler = (params: any, fromCon: GetSender) => {
-    const fromConnect = fromCon.getConnect();
+  const handler = async (params: any, fromCon: IGetSender): Promise<any> => {
+    const fromConnect: MessageConnect | undefined = fromCon.getConnect();
     if (fromConnect) {
-      connect(senderTo, `${prefix}/${path}`, params).then((toCon: MessageConnect) => {
-        fromConnect.onMessage((data) => {
-          toCon.sendMessage(data);
-        });
-        toCon.onMessage((data) => {
-          fromConnect.sendMessage(data);
-        });
-        fromConnect.onDisconnect(() => {
-          toCon.disconnect();
-        });
-        toCon.onDisconnect(() => {
-          fromConnect.disconnect();
-        });
-      });
+      const toCon: MessageConnect = await connect(senderTo, `${prefix}/${path}`, params);
+      fromConnect.onMessage(toCon.sendMessage.bind(toCon));
+      toCon.onMessage(fromConnect.sendMessage.bind(fromConnect));
+      fromConnect.onDisconnect(toCon.disconnect.bind(toCon));
+      toCon.onDisconnect(fromConnect.disconnect.bind(fromConnect));
+      return undefined;
     } else {
       return sendMessage(senderTo, prefix + "/" + path, params);
     }

@@ -16,6 +16,11 @@ const compatMap = {
     scriptUrl: [],
     storageName: [],
     "early-start": [],
+    "require-css": [],
+    definition: [],
+    // supportURL 的同义写法
+    support: [],
+    allFrames: [],
   },
 };
 

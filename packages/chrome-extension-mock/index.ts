@@ -9,6 +9,9 @@ import I18n from "./i18n";
 import DeclarativeNetRequest from "./declarativ_net_request";
 import Permissions from "./permissions";
 import Extension from "./extension";
+import MockUserScripts from "./user_scripts";
+import Action from "./action";
+import WebNavigation from "./web_navigation";
 
 const chromeMock = {
   tabs: new MockTab(),
@@ -22,9 +25,14 @@ const chromeMock = {
   declarativeNetRequest: new DeclarativeNetRequest(),
   permissions: new Permissions(),
   extension: new Extension(),
-  init() {},
+  userScripts: new MockUserScripts(),
+  action: new Action(),
+  webNavigation: new WebNavigation(),
+  init() {
+    this.downloads.reset();
+    this.permissions.reset();
+    this.webRequest.reset();
+  },
 };
-// @ts-ignore
-global.chrome = chromeMock;
 
 export default chromeMock;

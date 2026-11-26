@@ -1,8 +1,6 @@
-import type { ScriptLoadInfo } from "../service_worker/types";
+import type { REncoded } from "@App/pkg/utils/message_value";
 
 export type ScriptFunc = (named: { [key: string]: any } | undefined, scriptName: string) => any;
-
-export type PreScriptFunc = { scriptInfo: ScriptLoadInfo; func: ScriptFunc };
 
 // exec_script.ts
 
@@ -11,13 +9,27 @@ export type ValueUpdateSender = {
   tabId?: number;
 };
 
+/**
+ * key, value, oldValue
+ */
+export type ValueUpdateDataEntry = [string, any, any];
+export type ValueUpdateDataREntry = [string, REncoded, REncoded];
+
 export type ValueUpdateData = {
-  oldValue: any;
-  value: any;
-  key: string; // 值key
+  id?: string;
+  entries: ValueUpdateDataEntry[];
   uuid: string;
   storageName: string; // 储存name
   sender: ValueUpdateSender;
+};
+
+export type ValueUpdateDataEncoded = {
+  id?: string;
+  entries: ValueUpdateDataREntry[];
+  uuid: string;
+  storageName: string; // 储存name
+  sender: ValueUpdateSender;
+  valueUpdated: boolean;
 };
 
 // gm_api.ts
@@ -36,6 +48,7 @@ export interface ApiValue {
 
 export interface GMInfoEnv {
   userAgentData: typeof GM_info.userAgentData;
-  sandboxMode: typeof GM_info.sandboxMode;
+  sandboxMode: typeof GM_info.sandboxMode; // 目前固定为 "raw"，预留
   isIncognito: typeof GM_info.isIncognito;
+  userLanguage: typeof GM_info.userLanguage;
 }

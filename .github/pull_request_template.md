@@ -1,12 +1,17 @@
-## 概述
+## Checklist / 检查清单
 
-<!-- 如果有关联的 issue，请在下面记载 -->
-<!-- close #xxx -->
+- [ ] Fixes mentioned issues / 修复已提及的问题
+- [ ] Code reviewed by human / 代码通过人工检查
+- [ ] Changes tested / 已完成测试
 
-## 变更内容
+<!-- Tick a box only if it actually happened. "Code reviewed by human" means a person reviewed it, not the author's
+     own agent. If an item does not apply, leave it unticked and add a short "N/A — why" line below the checklist,
+     so a reviewer can tell "not applicable" from "not done". -->
 
-<!-- - 这个 PR 做了什么？ -->
+## Description / 描述
 
-### 截图
+<!-- Description / PR 描述 -->
 
-<!-- 如果可以展示页面，请务必附上截图 -->
+## Screenshots / 截图
+
+<!-- Screenshots / 截图-->

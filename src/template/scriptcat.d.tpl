@@ -32,6 +32,7 @@ declare const GM_info: {
   userConfig?: UserConfig;
   userConfigStr?: string;
   isIncognito: boolean;
+  userLanguage: string; // ScriptCat 界面语言，如 "zh-CN"；尚未获知时为 ""
   sandboxMode: "raw"; // "js" | "raw" | "none";
   userAgentData: {
     brands?: {
@@ -118,13 +119,14 @@ declare function GM_getResourceURL(name: string, isBlobUrl?: boolean): string | 
 
 function GM_registerMenuCommand(
   name: string,
-  listener: (inputValue?: any) => void,
-  optionsOrAccessKey?:
+  listener?: (inputValue?: any) => void,
+  options_or_accessKey?:
     | {
-        id?: number;
-        autoClose?: boolean;
-        title?: string;
-        accessKey?: string;
+        id?: number | string;
+        accessKey?: string; // 菜单快捷键
+        autoClose?: boolean; // 默认为 true，false 时点击后不关闭弹出菜单页面
+        nested?: boolean; // SC特有配置，默认为 true，false 的话浏览器右键菜单项目由三级菜单升至二级菜单
+        individual?: boolean; // SC特有配置，默认为 false，true 表示相同的菜单项不合并显示
       }
     | string
 ): number;
@@ -136,15 +138,17 @@ declare function GM_unregisterMenuCommand(id: number): void;
  */
 declare function CAT_registerMenuInput(
   name: string,
-  listener: (inputValue?: any) => void,
-  optionsOrAccessKey?:
+  listener?: (inputValue?: any) => void,
+  options_or_accessKey?:
     | {
-        id?: number;
-        autoClose?: boolean;
-        title?: string;
-        accessKey?: string;
+        id?: number | string;
+        accessKey?: string; // 菜单快捷键
+        autoClose?: boolean; // 默认为 true，false 时点击后不关闭弹出菜单页面
+        nested?: boolean; // SC特有配置，默认为 true，false 的话浏览器右键菜单项目由三级菜单升至二级菜单
+        individual?: boolean; // SC特有配置，默认为 false，true 表示相同的菜单项不合并显示
         // 可选输入框
         inputType?: "text" | "number" | "boolean";
+        title?: string; // title 只适用于输入框类型
         inputLabel?: string;
         inputDefaultValue?: string | number | boolean;
         inputPlaceholder?: string;
@@ -157,22 +161,22 @@ declare const CAT_unregisterMenuInput: typeof GM_unregisterMenuCommand;
 /**
  * 当使用 @early-start 时，可以使用此函数来等待脚本完全加载完成
  */
-declare function CAT_ScriptLoaded(): Promise<void>;
+declare function CAT_scriptLoaded(): Promise<void>;
 
-declare function GM_openInTab(url: string, options: GMTypes.OpenTabOptions): GMTypes.Tab;
-declare function GM_openInTab(url: string, loadInBackground: boolean): GMTypes.Tab;
-declare function GM_openInTab(url: string): GMTypes.Tab;
+declare function GM_openInTab(url: string, options: GMTypes.OpenTabOptions): GMTypes.Tab | undefined;
+declare function GM_openInTab(url: string, loadInBackground: boolean): GMTypes.Tab | undefined;
+declare function GM_openInTab(url: string): GMTypes.Tab | undefined;
 
 declare function GM_xmlhttpRequest(details: GMTypes.XHRDetails): GMTypes.AbortHandle<void>;
 
-declare function GM_download(details: GMTypes.DownloadDetails): GMTypes.AbortHandle<boolean>;
+declare function GM_download(details: GMTypes.DownloadDetails<string | Blob | File>): GMTypes.AbortHandle<boolean>;
 declare function GM_download(url: string, filename: string): GMTypes.AbortHandle<boolean>;
 
-declare function GM_getTab(callback: (obj: object) => void): void;
+declare function GM_getTab(callback: (tab: object) => void): void;
 
-declare function GM_saveTab(obj: object): Promise<void>;
+declare function GM_saveTab(tab: object): Promise<void>;
 
-declare function GM_getTabs(callback: (objs: { [key: number]: object }) => void): void;
+declare function GM_getTabs(callback: (tabs: { [key: number]: object }) => void): void;
 
 declare function GM_notification(details: GMTypes.NotificationDetails, ondone?: GMTypes.NotificationOnDone): void;
 declare function GM_notification(
@@ -186,10 +190,14 @@ declare function GM_closeNotification(id: string): void;
 
 declare function GM_updateNotification(id: string, details: GMTypes.NotificationDetails): void;
 
-declare function GM_setClipboard(data: string, info?: string | { type?: string; minetype?: string }): void;
+declare function GM_setClipboard(data: string, info?: string | { type?: string; mimetype?: string }): void;
 
-declare function GM_addElement(tag: string, attributes: any): HTMLElement;
-declare function GM_addElement(parentNode: Element, tag: string, attrs: any): HTMLElement;
+declare function GM_addElement(tag: string, attributes: Record<string, string | number | boolean>): HTMLElement;
+declare function GM_addElement(
+  parentNode: Node,
+  tag: string,
+  attrs: Record<string, string | number | boolean>
+): HTMLElement;
 
 declare function GM_addStyle(css: string): HTMLStyleElement;
 
@@ -199,6 +207,105 @@ declare function GM_cookie(
   details: GMTypes.CookieDetails,
   ondone: (cookie: GMTypes.Cookie[], error: unknown | undefined) => void
 ): void;
+ 
+/**
+ * GM.* API (兼容 Greasemonkey4/Tampermonkey 4+ 的 Promise 风格)
+ */
+declare const GM: {
+  /** 脚本信息 */
+  readonly info: typeof GM_info;
+
+  /** 获取一个值 */
+  getValue<T = any>(name: string, defaultValue?: T): Promise<T>;
+
+  /** 获取多个值, 如果keysOrDefaults是一个对象, 则使用对象的值作为默认值 */
+  getValues(keysOrDefaults: { [key: string]: any } | string[] | null | undefined): Promise<{ [key: string]: any }>;
+
+  /** 设置一个值 */
+  setValue(name: string, value: any): Promise<void>;
+
+  /** 设置多个值, values是一个对象, 键为值的名称, 值为值的内容 */
+  setValues(values: { [key: string]: any }): Promise<void>;
+
+  /** 删除一个值 */
+  deleteValue(name: string): Promise<void>;
+
+  /** 删除多个值, names是一个字符串数组 */
+  deleteValues(names: string[]): Promise<void>;
+
+  /** 获取所有已保存值的 key 列表 */
+  listValues(): Promise<string[]>;
+
+  /** 值变更监听 */
+  addValueChangeListener(name: string, listener: GMTypes.ValueChangeListener): Promise<number>;
+  removeValueChangeListener(listenerId: number): Promise<void>;
+
+  /** 支持level和label */
+  log(message: string, level?: GMTypes.LoggerLevel, labels?: GMTypes.LoggerLabel): Promise<void>;
+
+  /** 获取资源文本 */
+  getResourceText(name: string): Promise<string | undefined>;
+
+  /** 获取资源URL */
+  getResourceURL(name: string, isBlobUrl?: boolean): Promise<string | undefined>;
+
+  /** 注册菜单 */
+  registerMenuCommand(
+    name: string,
+    listener?: (inputValue?: any) => void,
+    options_or_accessKey?:
+      | {
+          id?: number | string;
+          accessKey?: string; // 菜单快捷键
+          autoClose?: boolean; // 默认为 true
+          title?: string; // 菜单提示
+          // ScriptCat 扩展
+          icon?: string; // 菜单图标
+          // ScriptCat 扩展
+          closeOnClick?: boolean; // 点击菜单后是否关闭, 与autoClose含义相同
+        }
+      | string
+  ): Promise<number | string | undefined>;
+
+  /** 注销菜单 */
+  unregisterMenuCommand(id: number | string): Promise<void>;
+
+  /** 样式注入 */
+  addStyle(css: string): Promise<HTMLStyleElement>;
+
+  /** 通知 */
+  notification(details: GMTypes.NotificationDetails, ondone?: GMTypes.NotificationOnDone): Promise<void>;
+  notification(text: string, title: string, image: string, onclick?: GMTypes.NotificationOnClick): Promise<void>;
+  closeNotification(id: string): Promise<void>;
+  updateNotification(id: string, details: GMTypes.NotificationDetails): Promise<void>;
+
+  /** 设置剪贴板 */
+  setClipboard(data: string, info?: string | { type?: string; mimetype?: string }): Promise<void>;
+
+  /** 添加元素 */
+  addElement(tag: string, attributes: Record<string, string | number | boolean>): Promise<HTMLElement>;
+  addElement(parentNode: Node, tag: string, attrs: Record<string, string | number | boolean>): Promise<HTMLElement>;
+
+  /** XMLHttpRequest */
+  xmlHttpRequest(details: GMTypes.XHRDetails): Promise<GMTypes.XHRResponse>;
+
+  /** 下载 */
+  download(details: GMTypes.DownloadDetails<string | Blob | File>): Promise<boolean>;
+  download(url: string, filename: string): Promise<boolean>;
+
+  /** Tab 存储 */
+  getTab(): Promise<object>;
+  saveTab(tab: object): Promise<void>;
+  getTabs(): Promise<{ [key: number]: object }>;
+
+  /** 打开新标签页 */
+  openInTab(url: string, options: GMTypes.OpenTabOptions): Promise<GMTypes.Tab | undefined>;
+  openInTab(url: string, loadInBackground: boolean): Promise<GMTypes.Tab | undefined>;
+  openInTab(url: string): Promise<GMTypes.Tab | undefined>;
+
+  /** Cookie 操作 */
+  cookie(action: GMTypes.CookieAction, details: GMTypes.CookieDetails): Promise<GMTypes.Cookie[]>;
+};
 
 /**
  * 设置浏览器代理
@@ -332,6 +439,14 @@ declare namespace CATType {
     // 文件修改时间
     updatetime: number;
   }
+
+  type CATFileStorageDetails = {
+    baseDir: string;
+    path: string;
+    filename: any;
+    file: FileStorageFileInfo;
+    data?: string;
+  };
 }
 
 declare namespace GMTypes {
@@ -383,22 +498,109 @@ declare namespace GMTypes {
   ) => unknown;
 
   interface OpenTabOptions {
+    /**
+     * 决定新标签页是否在打开时获得焦点。
+     *
+     * - `true` → 新标签页会立即切换到前台。
+     * - `false` → 新标签页在后台打开，不会打断当前页面的焦点。
+     *
+     * 默认值：true
+     */
     active?: boolean;
-    insert?: boolean;
+
+    /**
+     * 决定新标签页插入位置。
+     *
+     * - 如果是 `boolean`：
+     *   - `true` → 插入在当前标签页之后。
+     *   - `false` → 插入到窗口末尾。
+     * - 如果是 `number`：
+     *   - `0` → 插入到当前标签前一格。
+     *   - `1` → 插入到当前标签后一格。
+     *
+     * 默认值：true
+     */
+    insert?: boolean | number;
+
+    /**
+     * 决定是否设置父标签页（即 `openerTabId`）。
+     *
+     * - `true` → 浏览器能追踪由哪个标签打开的子标签，
+     *   有助于某些扩展（如标签树管理器）识别父子关系。
+     *
+     * 默认值：true
+     */
     setParent?: boolean;
-    useOpen?: boolean; // 这是一个实验性/不兼容其他管理器/不兼容Firefox的功能 表示使用window.open打开新窗口 #178
+
+    /**
+     * 是否在隐私窗口（无痕模式）中打开标签页。
+     *
+     * 注意：ScriptCat 的 manifest.json 配置了 `"incognito": "split"`，
+     * 在 normal window 中执行时，tabId/windowId 将不可用，
+     * 只能执行「打开新标签页」动作。
+     *
+     * 默认值：false
+     */
+    incognito?: boolean;
+
+    /**
+     * 历史兼容字段，仅 TM 支持。
+     * 语义与 `active` **相反**：
+     *
+     * - `true` → 等价于 `active = false`（后台加载）。
+     * - `false` → 等价于 `active = true`（前台加载）。
+     *
+     * ⚠️ 不推荐使用：与 `active` 功能重复且容易混淆。
+     *
+     * 默认值：false
+     * @deprecated 请使用 `active` 替代
+     */
+    loadInBackground?: boolean;
+
+    /**
+     * 是否将新标签页固定（pin）在浏览器标签栏左侧。
+     *
+     * - `true` → 新标签页为固定状态。
+     * - `false` → 普通标签页。
+     *
+     * 默认值：false
+     */
+    pinned?: boolean;
+
+    /**
+     * 使用 `window.open` 打开新标签，而不是 `chrome.tabs.create`
+     * 在打开一些特殊协议的链接时很有用，例如 `vscode://`, `m3u8dl://`
+     * 其他参数在这个打开方式下无效
+     *
+     * 相关：Issue #178 #1043
+     * 默认值：false
+     */
+    useOpen?: boolean;
   }
+
+  type SWOpenTabOptions = OpenTabOptions & Required<Pick<OpenTabOptions, "active">>;
+
+  /**
+   * XMLHttpRequest readyState 状态值
+   * @see https://developer.mozilla.org/en-US/docs/Web/API/XMLHttpRequest/readyState
+   */
+  type ReadyState =
+    | 0 // UNSENT
+    | 1 // OPENED
+    | 2 // HEADERS_RECEIVED
+    | 3 // LOADING
+    | 4; // DONE
 
   interface XHRResponse {
     finalUrl?: string;
-    readyState?: 0 | 1 | 2 | 3 | 4;
+    readyState?: ReadyState;
     responseHeaders?: string;
     status?: number;
     statusText?: string;
-    response?: string | Blob | ArrayBuffer | Document | ReadableStream | null;
-    responseText?: string;
-    responseXML?: Document | null;
-    responseType?: "text" | "arraybuffer" | "blob" | "json" | "document" | "stream";
+    response?: string | Blob | ArrayBuffer | Document | ReadableStream<Uint8Array<ArrayBufferLike>> | null | undefined;
+    responseText?: string | undefined;
+    responseXML?: Document | null | undefined;
+    responseType?: "text" | "arraybuffer" | "blob" | "json" | "document" | "stream" | "";
   }
 
   interface XHRProgress extends XHRResponse {
@@ -413,11 +615,13 @@ declare namespace GMTypes {
   type Listener<OBJ> = (event: OBJ) => unknown;
   type ContextType = unknown;
 
+  type GMXHRDataType = string | Blob | File | BufferSource | FormData | URLSearchParams;
+
   interface XHRDetails {
     method?: "GET" | "HEAD" | "POST" | "PUT" | "DELETE" | "PATCH" | "OPTIONS";
-    url: string;
+    url: string | URL | File | Blob;
     headers?: { [key: string]: string };
-    data?: string | FormData | Blob;
+    data?: GMXHRDataType;
     cookie?: string;
     binary?: boolean;
     timeout?: number;
@@ -425,19 +629,25 @@ declare namespace GMTypes {
     responseType?: "text" | "arraybuffer" | "blob" | "json" | "document" | "stream"; // stream 在当前版本是一个较为简陋的实现
     overrideMimeType?: string;
     anonymous?: boolean;
+    mozAnon?: boolean; // 发送请求时不携带cookie (兼容Greasemonkey)
     fetch?: boolean;
     user?: string;
     password?: string;
     nocache?: boolean;
+    revalidate?: boolean; // 强制重新验证缓存内容：允许缓存，但必须在使用缓存内容之前重新验证
     redirect?: "follow" | "error" | "manual"; // 为了与tm保持一致, 在v0.17.0后废弃maxRedirects, 使用redirect替代, 会强制使用fetch模式
+    cookiePartition?: Record<string, any> & {
+      topLevelSite?: string; // 表示分区 cookie 的顶部帧站点
+    }; // 包含用于发送和接收的分区 cookie 的分区键 https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/cookies#storage_partitioning
+    context?: any; // 自定义值，传递给响应的 response.context 属性
 
     onload?: Listener<XHRResponse>;
     onloadstart?: Listener<XHRResponse>;
     onloadend?: Listener<XHRResponse>;
     onprogress?: Listener<XHRProgress>;
     onreadystatechange?: Listener<XHRResponse>;
-    ontimeout?: () => void;
-    onabort?: () => void;
+    ontimeout?: Listener<XHRResponse>;
+    onabort?: Listener<XHRResponse>;
     onerror?: (err: string | (XHRResponse & { error: string })) => void;
   }
 
@@ -450,21 +660,37 @@ declare namespace GMTypes {
     details?: string;
   }
 
-  interface DownloadDetails {
-    method?: "GET" | "POST";
-    downloadMode?: "native" | "browser";
-    url: string;
+  interface DownloadDetails<URL> {
+    // TM/SC 标准参数
+    url: URL;
     name: string;
     headers?: { [key: string]: string };
     saveAs?: boolean;
-    timeout?: number;
-    cookie?: string;
-    anonymous?: boolean;
+    conflictAction?: "uniquify" | "overwrite" | "prompt";
 
-    onerror?: Listener<DownloadError>;
-    ontimeout?: () => void;
+    // 其他参数
+    timeout?: number; // SC/VM
+    anonymous?: boolean; // SC/VM
+    context?: ContextType; // SC/VM
+    user?: string; // SC/VM
+    password?: string; // SC/VM
+
+    method?: "GET" | "POST"; // SC
+    downloadMode?: "native" | "browser"; // SC
+    cookie?: string; // SC
+
+    // TM/SC 标准回调
     onload?: Listener<object>;
-    onprogress?: Listener<XHRProgress>;
+    onerror?: Listener<DownloadError>;
+    onprogress?: Listener<{
+      done: number;
+      lengthComputable: boolean;
+      loaded: number;
+      position?: number;
+      total: number;
+      totalSize: number;
+    }>;
+    ontimeout?: (arg1?: any) => void;
   }
 
   interface NotificationThis extends NotificationDetails {
@@ -518,4 +744,6 @@ declare namespace GMTypes {
     closed?: boolean;
     name?: string;
   }
+
+  type GMClipboardInfo = string | { type?: string; mimetype?: string };
 }

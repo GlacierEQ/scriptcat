@@ -1,22 +1,34 @@
 import LoggerCore from "@App/app/logger/core";
 import type Logger from "@App/app/logger/logger";
-import { type Script, ScriptDAO } from "@App/app/repo/scripts";
-import { ValueDAO } from "@App/app/repo/value";
-import type { GetSender, Group } from "@Packages/message/server";
+import { type Script, ScriptDAO, type ValueStore } from "@App/app/repo/scripts";
+import { type Value, ValueDAO } from "@App/app/repo/value";
+import { TrashScriptDAO } from "@App/app/repo/trash_script";
+import type { IGetSender, Group } from "@Packages/message/server";
 import { type RuntimeService } from "./runtime";
 import { type PopupService } from "./popup";
-import { cacheInstance } from "@App/app/cache";
 import { getStorageName } from "@App/pkg/utils/utils";
-import type { ValueUpdateData, ValueUpdateSender } from "../content/types";
-import type { TScriptValueUpdate } from "../queue";
+import type { ValueUpdateDataEncoded, ValueUpdateDataREntry, ValueUpdateSender } from "../content/types";
 import { type TDeleteScript } from "../queue";
 import { type IMessageQueue } from "@Packages/message/message_queue";
 import { CACHE_KEY_SET_VALUE } from "@App/app/cache_key";
+import { stackAsyncTask } from "@App/pkg/utils/async_queue";
+import type { TKeyValuePair } from "@App/pkg/utils/message_value";
+import { decodeRValue, R_UNDEFINED, encodeRValue } from "@App/pkg/utils/message_value";
+
+export type TSetValuesParams = {
+  uuid: string;
+  id?: string;
+  keyValuePairs: TKeyValuePair[];
+  isReplace: boolean;
+  ts?: number;
+  valueSender?: ValueUpdateSender;
+};
 
 export class ValueService {
   logger: Logger;
   scriptDAO: ScriptDAO = new ScriptDAO();
   valueDAO: ValueDAO = new ValueDAO();
+  trashScriptDAO: TrashScriptDAO = new TrashScriptDAO();
   private popup: PopupService | undefined;
   private runtime: RuntimeService | undefined;
 
@@ -28,7 +40,7 @@ export class ValueService {
     this.valueDAO.enableCache();
   }
 
-  async getScriptValue(script: Script) {
+  async getScriptValueDetails(script: Script) {
     let data: { [key: string]: any } = {};
     const ret = await this.valueDAO.get(getStorageName(script));
     if (ret) {
@@ -53,14 +65,30 @@ export class ValueService {
             newValues[bindKey] = data[bindKey] === undefined ? undefined : data[bindKey];
           }
           newValues[`${tabKey}.${key}`] =
-            data[`${tabKey}.${key}`] === undefined ? config![tabKey][key].default : data[`${tabKey}.${key}`];
+            data[`${tabKey}.${key}`] === undefined ? tab[key].default : data[`${tabKey}.${key}`];
         }
       }
     }
-    return newValues;
+    return [newValues, ret] as const;
   }
 
-  async setValue(uuid: string, key: string, value: any, sender: ValueUpdateSender) {
+  getScriptValue(script: Script): Promise<Record<string, any>> {
+    return this.getScriptValueDetails(script).then((res) => res[0]);
+  }
+
+  async pushValueUpdate<T extends ValueUpdateDataEncoded>(script: Script, sendData: T) {
+    return this.runtime!.pushValueUpdate(script, sendData);
+  }
+
+  // 批量设置
+  async setValues(params: TSetValuesParams) {
+    const { uuid, keyValuePairs, isReplace } = params;
+    const id = params.id || "";
+    const ts = params.ts || 0;
+    const valueSender = params.valueSender || {
+      runFlag: "user",
+      tabId: -2,
+    };
     // 查询出脚本
     const script = await this.scriptDAO.get(uuid);
     if (!script) {
@@ -68,165 +96,97 @@ export class ValueService {
     }
     // 查询老的值
     const storageName = getStorageName(script);
-    let oldValue;
-    // 使用事务来保证数据一致性
+    let oldValueRecord: ValueStore = {};
     const cacheKey = `${CACHE_KEY_SET_VALUE}${storageName}`;
-    const flag = await cacheInstance.tx(cacheKey, async () => {
-      const valueModel = await this.valueDAO.get(storageName);
+    const entries = [] as ValueUpdateDataREntry[];
+    const _flag = await stackAsyncTask<boolean>(cacheKey, async () => {
+      let valueModel: Value | undefined = await this.valueDAO.get(storageName);
       if (!valueModel) {
         const now = Date.now();
-        await this.valueDAO.save(storageName, {
-          uuid: script.uuid,
+        const dataModel: ValueStore = {};
+        for (const [key, rTyped1] of keyValuePairs) {
+          const value = decodeRValue(rTyped1);
+          if (value !== undefined) {
+            dataModel[key] = value;
+            entries.push([key, rTyped1, R_UNDEFINED]);
+          }
+        }
+        // 即使是空 dataModel 也进行更新
+        // 由于没entries, valueUpdated 是 false, 但 valueDAO 会有一个空的 valueModel 记录 updatetime
+        valueModel = {
+          uuid: uuid,
           storageName: storageName,
-          data: { [key]: value },
-          createtime: now,
-          updatetime: now,
-        });
+          data: dataModel,
+          createtime: ts ? Math.min(ts, now) : now,
+          updatetime: ts ? Math.min(ts, now) : now,
+        };
       } else {
-        // 值没有发生变化, 不进行操作
-        if (valueModel.data[key] === value) {
-          return false;
-        }
-        oldValue = valueModel.data[key];
-        if (value === undefined) {
-          delete valueModel.data[key];
-        } else {
-          valueModel.data[key] = value;
-        }
-        await this.valueDAO.save(storageName, valueModel);
-      }
-      return true;
-    });
-    if (flag) {
-      this.pushValueToTab(oldValue, key, value, uuid, storageName, sender);
-    }
-    this.mq.emit<TScriptValueUpdate>("valueUpdate", { script });
-  }
-
-  // 推送值到tab
-  async pushValueToTab(
-    oldValue: any,
-    key: string,
-    value: any,
-    uuid: string,
-    storageName: string,
-    sender: ValueUpdateSender
-  ) {
-    const sendData: ValueUpdateData = {
-      oldValue,
-      sender,
-      value,
-      key,
-      uuid,
-      storageName: storageName,
-    };
-
-    chrome.tabs.query({}, (tabs) => {
-      const lastError = chrome.runtime.lastError;
-      if (lastError) {
-        console.error("chrome.runtime.lastError in chrome.tabs.query:", lastError);
-        // 没有 tabs 资讯，无法发推送到 tabs
-        return;
-      }
-      // 推送到所有加载了本脚本的tab中
-      tabs.forEach(async (tab) => {
-        const scriptMenu = await this.popup!.getScriptMenu(tab.id!);
-        if (scriptMenu.find((item) => item.storageName === storageName)) {
-          this.runtime!.sendMessageToTab(
-            {
-              tabId: tab.id!,
-            },
-            "valueUpdate",
-            sendData
-          );
-        }
-      });
-    });
-    // 推送到offscreen中
-    this.runtime!.sendMessageToTab(
-      {
-        tabId: -1,
-      },
-      "valueUpdate",
-      sendData
-    );
-  }
-
-  // 批量设置
-  async setValues(data: { uuid: string; values: { [key: string]: any } }, sender: ValueUpdateSender) {
-    const script = await this.scriptDAO.get(data.uuid);
-    if (!script) {
-      throw new Error("script not found");
-    }
-    const storageName = getStorageName(script);
-    let oldValue: { [key: string]: any } = {};
-    const cacheKey = `${CACHE_KEY_SET_VALUE}${storageName}`;
-    await cacheInstance.tx(cacheKey, async () => {
-      const valueModel = await this.valueDAO.get(storageName);
-      if (!valueModel) {
-        const now = Date.now();
-        await this.valueDAO.save(storageName, {
-          uuid: script.uuid,
-          storageName: storageName,
-          data: data.values,
-          createtime: now,
-          updatetime: now,
-        });
-      } else {
-        oldValue = valueModel.data;
-        for (const key in data.values) {
-          if (data.values[key] === undefined) {
-            delete valueModel.data[key];
+        let changed = false;
+        let dataModel = (oldValueRecord = valueModel.data);
+        dataModel = { ...dataModel }; // 每次储存使用新参考
+        const containedKeys = new Set<string>();
+        for (const [key, rTyped1] of keyValuePairs) {
+          containedKeys.add(key);
+          const value = decodeRValue(rTyped1);
+          const oldValue = dataModel[key];
+          if (oldValue === value) continue;
+          changed = true;
+          if (value === undefined) {
+            delete dataModel[key];
           } else {
-            valueModel.data[key] = data.values[key];
+            dataModel[key] = value;
+          }
+          const rTyped2 = encodeRValue(oldValue);
+          entries.push([key, rTyped1, rTyped2]);
+        }
+        if (isReplace) {
+          // 处理oldValue有但是没有在data.values中的情况
+          for (const key of Object.keys(oldValueRecord)) {
+            if (!containedKeys.has(key)) {
+              changed = true;
+              const oldValue = oldValueRecord[key];
+              delete dataModel[key]; // 这里使用delete是因为保存不需要这个字段了
+              const rTyped2 = encodeRValue(oldValue);
+              entries.push([key, R_UNDEFINED, rTyped2]);
+            }
           }
         }
-        // 处理oldValue有但是没有在data.values中的情况
-        for (const key of Object.keys(oldValue)) {
-          if (!(key in data.values)) {
-            delete valueModel.data[key]; // 这里使用delete是因为保存不需要这个字段了
-            data.values[key] = undefined; // 而这里使用undefined是为了在推送时能够正确处理
-          }
-        }
-        await this.valueDAO.save(storageName, valueModel);
+        if (!changed) return false;
+        valueModel.data = dataModel; // 每次储存使用新参考
       }
+      await this.valueDAO.save(storageName, valueModel);
       return true;
     });
     // 推送到所有加载了本脚本的tab中
-    for (const key of Object.keys(data.values)) {
-      this.pushValueToTab(oldValue[key], key, data.values[key], data.uuid, storageName, sender);
-    }
-    this.mq.emit<TScriptValueUpdate>("valueUpdate", { script });
+    const valueUpdated = entries.length > 0;
+    const sendData = {
+      id,
+      entries: entries,
+      uuid,
+      storageName,
+      sender: valueSender,
+      valueUpdated,
+    } as ValueUpdateDataEncoded;
+    this.pushValueUpdate(script, sendData);
   }
 
-  setScriptValue(data: { uuid: string; key: string; value: any }, _sender: GetSender) {
-    return this.setValue(data.uuid, data.key, data.value, {
-      runFlag: "user",
-      tabId: -2,
-    });
-  }
-
-  setScriptValues(data: { uuid: string; values: { [key: string]: any } }, _sender: GetSender) {
-    return this.setValues(data, {
-      runFlag: "user",
-      tabId: -2,
-    });
+  setScriptValues(params: Pick<TSetValuesParams, "uuid" | "keyValuePairs" | "isReplace" | "ts">, _sender: IGetSender) {
+    return this.setValues(params);
   }
 
   init(runtime: RuntimeService, popup: PopupService) {
     this.popup = popup;
     this.runtime = runtime;
     this.group.on("getScriptValue", this.getScriptValue.bind(this));
-    this.group.on("setScriptValue", this.setScriptValue.bind(this));
     this.group.on("setScriptValues", this.setScriptValues.bind(this));
 
     this.mq.subscribe<TDeleteScript[]>("deleteScripts", async (data) => {
       for (const { storageName } of data) {
-        // 判断还有没有其他同名storageName
-        const list = await this.scriptDAO.find((_, script) => {
-          return getStorageName(script) === storageName;
-        });
-        if (list.length === 0) {
+        // 判断还有没有其他同名storageName —— 必须同时查回收站,
+        // 否则共用 @storagename 的脚本还在回收站等还原时,其 value 会被误删
+        const matcher = (_: string, script: Script) => getStorageName(script) === storageName;
+        const [alive, trashed] = await Promise.all([this.scriptDAO.find(matcher), this.trashScriptDAO.find(matcher)]);
+        if (alive.length === 0 && trashed.length === 0) {
           this.valueDAO.delete(storageName).then(() => {
             this.logger.trace("delete value", { storageName });
           });

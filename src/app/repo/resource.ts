@@ -1,4 +1,5 @@
-import { Repo } from "./repo";
+import { type URLRuleEntry } from "@App/pkg/utils/url_matcher";
+import { deletesStorage, loadCache, Repo } from "./repo";
 import { v5 as uuidv5 } from "uuid";
 
 export type ResourceType = "require" | "require-css" | "resource";
@@ -10,9 +11,55 @@ export interface Resource {
   hash: ResourceHash;
   type: ResourceType;
   link: { [key: string]: boolean }; // 关联的脚本
-  contentType: string;
+  contentType: string; // 下载成功的话必定有 contentType. 下载失败的话则没有 （空Resource）
   createtime: number;
   updatetime?: number;
+}
+
+export interface ResourceListItem {
+  key: string;
+  url: string;
+  type: ResourceType;
+  contentType: string;
+  byteSize: number;
+}
+
+export interface ResourceListPage {
+  items: ResourceListItem[];
+  offset: number;
+  limit: number;
+  total: number;
+  nextOffset?: number;
+}
+
+export interface ResourceChunkRequest {
+  uuid: string;
+  url: string;
+  offset: number;
+  length: number;
+}
+
+export interface ResourceChunk {
+  url: string;
+  offset: number;
+  length: number;
+  total: number;
+  /** Base64-encoded bytes without a data-URI prefix. */
+  base64: string;
+}
+
+export const RESOURCE_LIST_PAGE_SIZE = 100;
+export const RESOURCE_CHUNK_BYTES = 16 * 1024 * 1024;
+
+export function getResourceByteSize(resource: { content: string; base64?: string }): number {
+  if (resource.base64) {
+    const base64 = resource.base64;
+    const comma = base64.indexOf(",");
+    const encodedLength = base64.length - (comma === -1 ? 0 : comma + 1);
+    const padding = base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0;
+    return Math.floor((encodedLength * 3) / 4) - padding;
+  }
+  return new TextEncoder().encode(resource.content).byteLength;
 }
 
 export interface ResourceHash {
@@ -30,7 +77,23 @@ export interface ResourceHash {
   };
 }
 
-const ResourceNamespace = "76f45084-91b1-42c1-8be8-cbcc54b171f0";
+export type CompiledResource = {
+  name: string;
+  flag: string;
+  uuid: string;
+  require: string[]; // 仅存储url，节省空间
+  matches: string[]; // primary
+  includeGlobs: string[]; // includeGlobs applied after matches
+  excludeMatches: string[];
+  excludeGlobs: string[];
+  allFrames: boolean;
+  world: string;
+  runAt: string;
+  scriptUrlPatterns: URLRuleEntry[];
+  originalUrlPatterns: URLRuleEntry[] | null;
+};
+
+export const ResourceNamespace = "76f45084-91b1-42c1-8be8-cbcc54b171f0";
 
 export class ResourceDAO extends Repo<Resource> {
   constructor() {
@@ -45,3 +108,32 @@ export class ResourceDAO extends Repo<Resource> {
     return super._save(resource.url, resource);
   }
 }
+
+// CompiledResource结构或 matches 计算规则变更时，建议修改 CompiledResourceNamespace 以删除旧Cache
+export const CompiledResourceNamespace = "39a5eaa9-1cd2-446b-82b8-dd7bd3719f52";
+
+export class CompiledResourceDAO extends Repo<CompiledResource> {
+  constructor() {
+    super(`compiled_resource`);
+    this.enableCache();
+  }
+
+  protected joinKey(key: string) {
+    return this.prefix + CompiledResourceNamespace + ":" + key;
+  }
+
+  save(resource: CompiledResource) {
+    return super._save(resource.uuid, resource);
+  }
+}
+
+// 清理无效的key
+export const cleanInvalidKeys = async () => {
+  loadCache().then((cache) => {
+    const invalidKeys = Object.keys(cache).filter(
+      (key) =>
+        key.startsWith("compiled_resource:") && !key.startsWith("compiled_resource:" + CompiledResourceNamespace + ":")
+    );
+    deletesStorage(invalidKeys);
+  });
+};

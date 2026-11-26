@@ -6,10 +6,13 @@ import {
   RuleType,
   extractMatchPatternsFromGlobs,
   extractSchemesOfGlobs,
+  embeddedPatternCheckerString,
+  getMatchPatternHost,
 } from "./url_matcher";
+import { isUrlIncluded } from "./match";
 
-describe("extractMatchPatternsFromGlobs", () => {
-  it("test1", () => {
+describe.concurrent("extractMatchPatternsFromGlobs", () => {
+  it.concurrent("test1", () => {
     expect(extractMatchPatternsFromGlobs(["https://www.google.com/*"])).toEqual(["https://www.google.com/*"]);
     expect(extractMatchPatternsFromGlobs(["http://www.google.com/*"])).toEqual(["http://www.google.com/*"]);
     expect(extractMatchPatternsFromGlobs(["http*://www.google.com/*"])).toEqual(["*://www.google.com/*"]);
@@ -33,8 +36,8 @@ describe("extractMatchPatternsFromGlobs", () => {
   });
 });
 
-describe("extractSchemesOfGlobs", () => {
-  it("test1", () => {
+describe.concurrent("extractSchemesOfGlobs", () => {
+  it.concurrent("test1", () => {
     expect(extractSchemesOfGlobs(["https://www.google.com/*"])).toEqual(["*://*/*"]);
     expect(extractSchemesOfGlobs(["http://www.google.com/*"])).toEqual(["*://*/*"]);
     expect(extractSchemesOfGlobs(["http*://www.google.com/*"])).toEqual(["*://*/*"]);
@@ -49,20 +52,20 @@ describe("extractSchemesOfGlobs", () => {
     expect(extractSchemesOfGlobs(["https://www.google.com/a?b*c*"])).toEqual(["*://*/*"]);
     expect(extractSchemesOfGlobs(["http://www.google.com/a?b*c*"])).toEqual(["*://*/*"]);
     expect(extractSchemesOfGlobs(["https://*google.com/*"])).toEqual(["*://*/*"]);
-    // 預設包含 *://*/*
+    // 预设包含 *://*/*
     expect(extractSchemesOfGlobs(["file:///mydrive/t*.html"])).toEqual(["*://*/*", "file:///*"]);
     expect(extractSchemesOfGlobs(["file:///my?ive/t*.html"])).toEqual(["*://*/*", "file:///*"]);
     // 其他scheme
     expect(extractSchemesOfGlobs(["my-protocol://hello/world/t_?*.html"])).toEqual(["*://*/*", "my-protocol://*/*"]);
     expect(extractSchemesOfGlobs(["tcp://hello/world/t_?*.html"])).toEqual(["*://*/*", "tcp://*/*"]);
     expect(extractSchemesOfGlobs(["ab://hello/world/t_?*.html"])).toEqual(["*://*/*", "ab://*/*"]);
-    // 無視無效scheme
+    // 无视无效scheme
     expect(extractSchemesOfGlobs(["myl*://hello/world/t_?*.html"])).toEqual(["*://*/*"]);
     expect(extractSchemesOfGlobs(["my?l//hello/world/t_?*.html"])).toEqual(["*://*/*"]);
     expect(extractSchemesOfGlobs(["*m?yl//hello/world/t_?*.html"])).toEqual(["*://*/*"]);
   });
 
-  it("test2", () => {
+  it.concurrent("test2", () => {
     // https scheme
     expect(extractSchemesOfGlobs(["https://www.abc.com/*", "http://www.abc.com/*"])).toEqual(["*://*/*"]);
     expect(extractSchemesOfGlobs(["https://www.abc.com/*", "www.abc.com/*"])).toEqual(["*://*/*"]);
@@ -80,7 +83,7 @@ describe("extractSchemesOfGlobs", () => {
     expect(extractSchemesOfGlobs(["my-place://mydrive/*", "www.abc.com/*"]).sort()).toEqual(
       ["my-place://*/*", "*://*/*"].sort()
     );
-    // 3個不重覆 (file:///)
+    // 3个不重复 (file:///)
     expect(
       extractSchemesOfGlobs(["https://www.abc.com/*", "file:///mydrive/*", "http://www.def.com/*"]).sort()
     ).toEqual(["file:///*", "*://*/*"].sort());
@@ -98,7 +101,7 @@ describe("extractSchemesOfGlobs", () => {
       ]).sort()
     ).toEqual(["file:///*", "*://*/*"].sort());
 
-    // 3個不重覆 (my-path://)
+    // 3个不重复 (my-path://)
     expect(
       extractSchemesOfGlobs(["https://www.abc.com/*", "my-path://mydrive/*", "http://www.def.com/*"]).sort()
     ).toEqual(["my-path://*/*", "*://*/*"].sort());
@@ -118,8 +121,8 @@ describe("extractSchemesOfGlobs", () => {
   });
 });
 
-describe("extractUrlPatterns", () => {
-  it("test1", () => {
+describe.concurrent("extractUrlPatterns", () => {
+  it.concurrent("test1", () => {
     const lines = [
       "@match http://google.com/*",
       "@match https://google.com/*",
@@ -182,7 +185,7 @@ describe("extractUrlPatterns", () => {
     });
   });
 
-  it("invalid-regex", () => {
+  it.concurrent("invalid-regex", () => {
     const lines = [
       "@match http://google.com/*",
       "@match https://google.com/*",
@@ -202,10 +205,63 @@ describe("extractUrlPatterns", () => {
     const scriptUrlPatterns = extractUrlPatterns(lines);
     expect(scriptUrlPatterns.length).toEqual(lines.length - 5);
   });
+
+  it.concurrent("@match www.website.com/*", () => {
+    // https://github.com/scriptscat/scriptcat/pull/1165
+    const lines = [
+      "@match www.website1.com/*",
+      "@match www.website2.com/index.html?page=*",
+      "@match www.invalid1.com^/*",
+      "@match website3.com/*",
+      "@match website4.com/index.html?page=*",
+      "@match invalid2^.com/*",
+      "@match *.website5.com/*",
+      "@match *.website6.com/index.html?page=*",
+      "@match *.invalid3^",
+    ];
+    const scriptUrlPatterns = extractUrlPatterns(lines);
+    expect(scriptUrlPatterns.length).toEqual(6);
+    expect(scriptUrlPatterns[0]).toEqual({
+      ruleType: RuleType.MATCH_INCLUDE,
+      ruleContent: scriptUrlPatterns[0].ruleContent,
+      ruleTag: "match",
+      patternString: "*://www.website1.com/*",
+    });
+    expect(scriptUrlPatterns[1]).toEqual({
+      ruleType: RuleType.MATCH_INCLUDE,
+      ruleContent: scriptUrlPatterns[1].ruleContent,
+      ruleTag: "match",
+      patternString: "*://www.website2.com/index.html?page=*",
+    });
+    expect(scriptUrlPatterns[2]).toEqual({
+      ruleType: RuleType.MATCH_INCLUDE,
+      ruleContent: scriptUrlPatterns[2].ruleContent,
+      ruleTag: "match",
+      patternString: "*://website3.com/*",
+    });
+    expect(scriptUrlPatterns[3]).toEqual({
+      ruleType: RuleType.MATCH_INCLUDE,
+      ruleContent: scriptUrlPatterns[3].ruleContent,
+      ruleTag: "match",
+      patternString: "*://website4.com/index.html?page=*",
+    });
+    expect(scriptUrlPatterns[4]).toEqual({
+      ruleType: RuleType.MATCH_INCLUDE,
+      ruleContent: scriptUrlPatterns[4].ruleContent,
+      ruleTag: "match",
+      patternString: "*://*.website5.com/*",
+    });
+    expect(scriptUrlPatterns[5]).toEqual({
+      ruleType: RuleType.MATCH_INCLUDE,
+      ruleContent: scriptUrlPatterns[5].ruleContent,
+      ruleTag: "match",
+      patternString: "*://*.website6.com/index.html?page=*",
+    });
+  });
 });
 
-describe("checkUrlMatch-1", () => {
-  it("match1", () => {
+describe.concurrent("checkUrlMatch-1", () => {
+  it.concurrent("match1", () => {
     expect(checkUrlMatch("https://www.google.com/")).toEqual(["https", "www.google.com", ""]);
     expect(checkUrlMatch("https://www.google.com/*")).toEqual(["https", "www.google.com", "*"]);
     expect(checkUrlMatch("https://www.google.com/*/")).toEqual(["https", "www.google.com", "*/"]);
@@ -242,7 +298,7 @@ describe("checkUrlMatch-1", () => {
     expect(checkUrlMatch("*://*/query?a=*")).toEqual(["*", "", "query?a=*"]);
   });
 
-  it("ignore-port", () => {
+  it.concurrent("ignore-port", () => {
     // The path pattern string should not include a port number. Adding a port, as in: http://localhost:1234/* causes the match pattern to be ignored.
     expect(checkUrlMatch("https://www.google.com:80/")).toBeNull();
     expect(checkUrlMatch("https://www.google.com:81/*")).toBeNull();
@@ -251,8 +307,8 @@ describe("checkUrlMatch-1", () => {
   });
 });
 
-describe("getApiMatchesAndGlobs-1 （基础测试）", () => {
-  it("match1", () => {
+describe.concurrent("getApiMatchesAndGlobs-1 （基础测试）", () => {
+  it.concurrent("match1", () => {
     // 只有有效的match pattern，不需要glob pattern
     const scriptUrlPatterns = extractUrlPatterns([
       "@match http://google.com/*",
@@ -264,8 +320,8 @@ describe("getApiMatchesAndGlobs-1 （基础测试）", () => {
     expect(matches).toEqual(["http://google.com/*", "https://google.com/*", "file:///mydir/myfile/001/*"]);
     expect(includeGlobs).toEqual([]);
   });
-  it("match2", () => {
-    // 由於 *hello* ，故要 match 全部页面
+  it.concurrent("match2", () => {
+    // 由于 *hello* ，故要 match 全部页面
     const scriptUrlPatterns = extractUrlPatterns(["@include *hello*"]);
     const { matches, includeGlobs } = getApiMatchesAndGlobs(scriptUrlPatterns);
 
@@ -273,8 +329,8 @@ describe("getApiMatchesAndGlobs-1 （基础测试）", () => {
     expect(includeGlobs).toEqual(["*hello*"]);
   });
 
-  it("match3", () => {
-    // 由於 *hello* ，故要 match 全部页面
+  it.concurrent("match3", () => {
+    // 由于 *hello* ，故要 match 全部页面
     const scriptUrlPatterns = extractUrlPatterns([
       "@match http://google.com/*",
       "@match https://google.com/*",
@@ -286,8 +342,8 @@ describe("getApiMatchesAndGlobs-1 （基础测试）", () => {
     expect(includeGlobs).toEqual(["*hello*", "http://google.com/*", "https://google.com/*"]);
   });
 
-  it("match4", () => {
-    // 由於 *hello* ，故要 match 全部页面
+  it.concurrent("match4", () => {
+    // 由于 *hello* ，故要 match 全部页面
     // @match 有 file:/// ，故追加 file:///* 至match
     const scriptUrlPatterns = extractUrlPatterns([
       "@match http://google.com/*",
@@ -307,8 +363,36 @@ describe("getApiMatchesAndGlobs-1 （基础测试）", () => {
   });
 });
 
-describe("getApiMatchesAndGlobs-2 （实际例子测试）", () => {
-  it("match1", () => {
+describe.concurrent("getApiMatchesAndGlobs 浏览器不支持的 scheme", () => {
+  it.concurrent("只剩不支持的 scheme 时 matches 为空，不能退回 *://*/*", () => {
+    const { matches } = getApiMatchesAndGlobs(extractUrlPatterns(["@match edge://settings/*"]));
+
+    expect(matches).toEqual([]);
+  });
+
+  it.concurrent("与支持的 scheme 混用时只丢弃不支持的", () => {
+    const { matches } = getApiMatchesAndGlobs(
+      extractUrlPatterns([
+        "@match chrome://extensions/*",
+        "@match https://example.com/*",
+        "@match ftp://example.com/*",
+        "@match file:///tmp/*",
+      ])
+    );
+
+    expect(matches).toEqual(["https://example.com/*", "ftp://example.com/*", "file:///tmp/*"]);
+  });
+
+  it.concurrent("glob 推导出的不支持 scheme 也要丢弃", () => {
+    const { matches, includeGlobs } = getApiMatchesAndGlobs(extractUrlPatterns(["@include edge://*"]));
+
+    expect(matches).toEqual(["*://*/*"]);
+    expect(includeGlobs).toEqual(["edge://*"]);
+  });
+});
+
+describe.concurrent("getApiMatchesAndGlobs-2 （实际例子测试）", () => {
+  it.concurrent("match1", () => {
     // 测试真实例子，验证解析结果
     const scriptUrlPatterns = extractUrlPatterns(
       `
@@ -424,8 +508,8 @@ describe("getApiMatchesAndGlobs-2 （实际例子测试）", () => {
   });
 });
 
-describe("getApiMatchesAndGlobs-3 （全面性测试）", () => {
-  it("标準match格式", () => {
+describe.concurrent("getApiMatchesAndGlobs-3 （全面性测试）", () => {
+  it.concurrent("标准match格式", () => {
     const scriptUrlPatterns = extractUrlPatterns([
       "// @include         *://www.bilibili.com/video/*",
       "// @include         *://www.bilibili.com/list/*",
@@ -446,7 +530,7 @@ describe("getApiMatchesAndGlobs-3 （全面性测试）", () => {
     expect(includeGlobs).toEqual([]);
   });
 
-  it("[A1] regex格式可抽出match网域 (https?:\\/\\/)", () => {
+  it.concurrent("[A1] regex格式可抽出match网域 (https?:\\/\\/)", () => {
     const scriptUrlPatterns = extractUrlPatterns([
       "// @include         *://www.bilibili.com/video/*",
       "// @include         *://www.bilibili.com/list/*",
@@ -474,7 +558,7 @@ describe("getApiMatchesAndGlobs-3 （全面性测试）", () => {
     );
   });
 
-  it("[A2] regex格式可抽出match网域 (https?://)", () => {
+  it.concurrent("[A2] regex格式可抽出match网域 (https?://)", () => {
     // 斜线没有反斜线不影响结果
     const scriptUrlPatterns = extractUrlPatterns([
       "// @include         *://www.bilibili.com/video/*",
@@ -502,7 +586,7 @@ describe("getApiMatchesAndGlobs-3 （全面性测试）", () => {
     );
   });
 
-  it("[A3] regex格式可抽出match网域 (*://)", () => {
+  it.concurrent("[A3] regex格式可抽出match网域 (*://)", () => {
     const scriptUrlPatterns = extractUrlPatterns([
       "// @include         *://www.bilibili.com/video/*",
       "// @include         *://www.bilibili.com/list/*",
@@ -529,7 +613,7 @@ describe("getApiMatchesAndGlobs-3 （全面性测试）", () => {
     );
   });
 
-  it("[B1] regex转换成*://*/* (match & glob)", () => {
+  it.concurrent("[B1] regex转换成*://*/* (match & glob)", () => {
     // /live\\.bilibili\\.com/ 可匹配 123live.bilibili.com, www.live.bilibili.com, myhome.com/live.bilibili.com
     const scriptUrlPatterns = extractUrlPatterns([
       "// @include         *://www.bilibili.com/video/*",
@@ -557,9 +641,9 @@ describe("getApiMatchesAndGlobs-3 （全面性测试）", () => {
     );
   });
 
-  it("[B2] regex转换成*://*/* (match only)", () => {
+  it.concurrent("[B2] regex转换成*://*/* (match only)", () => {
     // /live\\.bilibili\\.com/ 可匹配 123live.bilibili.com, www.live.bilibili.com, myhome.com/live.bilibili.com
-    // 相对於 (1) ，regex为较简单，glob部份不需转换
+    // 相对于 (1) ，regex为较简单，glob部份不需转换
     const scriptUrlPatterns = extractUrlPatterns([
       "// @include         *://www.bilibili.com/video/*",
       "// @include         *://www.bilibili.com/list/*",
@@ -586,7 +670,7 @@ describe("getApiMatchesAndGlobs-3 （全面性测试）", () => {
     );
   });
 
-  it("[C1] 无法从regex抽出match网域, 全域match配合glob (live.bilibili.???)", () => {
+  it.concurrent("[C1] 无法从regex抽出match网域, 全域match配合glob (live.bilibili.???)", () => {
     const scriptUrlPatterns = extractUrlPatterns([
       "// @include         *://www.bilibili.com/video/*",
       "// @include         *://www.bilibili.com/list/*",
@@ -613,7 +697,7 @@ describe("getApiMatchesAndGlobs-3 （全面性测试）", () => {
     );
   });
 
-  it("[C2] 无法从regex抽出match网域, 全域match配合glob (*.bilibili.com)", () => {
+  it.concurrent("[C2] 无法从regex抽出match网域, 全域match配合glob (*.bilibili.com)", () => {
     // glob/regex 的 *.bilibili.com 可以匹配 google.com/my.bilibili.com, 因此无法转换成match网域
     const scriptUrlPatterns = extractUrlPatterns([
       "// @include         *://www.bilibili.com/video/*",
@@ -641,7 +725,7 @@ describe("getApiMatchesAndGlobs-3 （全面性测试）", () => {
     );
   });
 
-  it("[C3] 无法从regex抽出match网域, 全域match配合glob (www.bil?bili.com)", () => {
+  it.concurrent("[C3] 无法从regex抽出match网域, 全域match配合glob (www.bil?bili.com)", () => {
     const scriptUrlPatterns = extractUrlPatterns([
       "// @include         *://www.bilibili.com/video/*",
       "// @include         *://www.bilibili.com/list/*",
@@ -668,7 +752,7 @@ describe("getApiMatchesAndGlobs-3 （全面性测试）", () => {
     );
   });
 
-  it("[D1] 无法从regex抽出match网域, 全域match配合glob (fallback glob to *://*/*)", () => {
+  it.concurrent("[D1] 无法从regex抽出match网域, 全域match配合glob (fallback glob to *://*/*)", () => {
     // 减低依赖 regexToGlob 所带来的问题，regex 转成 glob后，出现罕见 glob pattern 会fallback至 *://*/*
     const scriptUrlPatterns = extractUrlPatterns([
       "// @include         *://www.bilibili.com/video/*",
@@ -696,7 +780,7 @@ describe("getApiMatchesAndGlobs-3 （全面性测试）", () => {
     );
   });
 
-  it("[D2] 无法从regex抽出match网域, 全域match配合glob (fallback glob to *://*/*)", () => {
+  it.concurrent("[D2] 无法从regex抽出match网域, 全域match配合glob (fallback glob to *://*/*)", () => {
     // 减低依赖 regexToGlob 所带来的问题，regex 转成 glob后，出现罕见 glob pattern 会fallback至 *://*/*
     const scriptUrlPatterns = extractUrlPatterns([
       "// @include         *://www.bilibili.com/video/*",
@@ -724,7 +808,7 @@ describe("getApiMatchesAndGlobs-3 （全面性测试）", () => {
     );
   });
 
-  it("[E1] 混合 regex/glob pattern 测试解析正确性", () => {
+  it.concurrent("[E1] 混合 regex/glob pattern 测试解析正确性", () => {
     const scriptUrlPatterns = extractUrlPatterns([
       "// @include         *://www.google.com/video/*",
       "// @include         *://www.bilibili.com/list/*",
@@ -755,7 +839,7 @@ describe("getApiMatchesAndGlobs-3 （全面性测试）", () => {
     );
   });
 
-  it("[E2] 混合 regex/glob pattern 测试解析正确性", () => {
+  it.concurrent("[E2] 混合 regex/glob pattern 测试解析正确性", () => {
     const scriptUrlPatterns = extractUrlPatterns([
       "// @include         *://www.google.com/video/*",
       "// @include         *://www.bilibili.com/list/*",
@@ -789,8 +873,8 @@ describe("getApiMatchesAndGlobs-3 （全面性测试）", () => {
     );
   });
 
-  it("[F1] 混合 regex/glob pattern & file scheme 测试解析正确性", () => {
-    // 由於regex pattern 而fallback至全部页面
+  it.concurrent("[F1] 混合 regex/glob pattern & file scheme 测试解析正确性", () => {
+    // 由于regex pattern 而fallback至全部页面
     // 含有 file:///，追加 "file:///*"
     const scriptUrlPatterns = extractUrlPatterns([
       "// @include         *://www.google.com/video/*",
@@ -822,7 +906,7 @@ describe("getApiMatchesAndGlobs-3 （全面性测试）", () => {
     );
   });
 
-  it("[F2] 混合 regex/glob pattern & file scheme 测试解析正确性", () => {
+  it.concurrent("[F2] 混合 regex/glob pattern & file scheme 测试解析正确性", () => {
     // regex pattern 不用 fallback 至全部页面
     const scriptUrlPatterns = extractUrlPatterns([
       "// @include         *://www.google.com/video/*",
@@ -856,6 +940,188 @@ describe("getApiMatchesAndGlobs-3 （全面性测试）", () => {
         "http://www.apple.com/*",
         "file:///myfile/*",
       ].sort()
+    );
+  });
+});
+
+describe.concurrent("getMatchPatternHost", () => {
+  it.concurrent("应取出 match pattern 绑定的具体网域", () => {
+    expect(getMatchPatternHost("*://www.example.com/*")).toBe("www.example.com");
+    expect(getMatchPatternHost("https://www.example.com/path/*")).toBe("www.example.com");
+    // 无 scheme 的 TM 兼容写法
+    expect(getMatchPatternHost("www.example.com/*")).toBe("www.example.com");
+  });
+
+  it.concurrent("通配网域不绑定到任何具体网域", () => {
+    // ".example.com" 覆盖全部子域，"" 覆盖全部网域，都不等于任何单一 host
+    expect(getMatchPatternHost("*://*.example.com/*")).toBe(".example.com");
+    expect(getMatchPatternHost("*://*/*")).toBe("");
+  });
+
+  it.concurrent("非 match pattern 应返回 null", () => {
+    expect(getMatchPatternHost("/^https:\\/\\/example\\.com/")).toBeNull();
+  });
+});
+
+describe.concurrent("embeddedPatternChecker", () => {
+  // 构造 URLRuleEntry 的 ruleContent 格式与 extractUrlPatterns 一致
+  // match: [scheme, host, pathPattern], glob: string[], regex: [pattern, flags]
+
+  it.concurrent("match include 规则匹配", () => {
+    const patterns = extractUrlPatterns(["@match https://example.com/*"]);
+    const reduced = patterns.map(({ ruleType, ruleContent }) => ({ ruleType, ruleContent }));
+    // 使用 embeddedPatternCheckerString 生成代码，通过 eval 执行
+    const code = embeddedPatternCheckerString('"https://example.com/page"', JSON.stringify(reduced));
+    expect(eval(code)).toBe(true);
+  });
+
+  it.concurrent("match include 规则不匹配", () => {
+    const patterns = extractUrlPatterns(["@match https://example.com/*"]);
+    const reduced = patterns.map(({ ruleType, ruleContent }) => ({ ruleType, ruleContent }));
+    const code = embeddedPatternCheckerString('"https://other.com/page"', JSON.stringify(reduced));
+    expect(eval(code)).toBe(false);
+  });
+
+  it.concurrent("match exclude 规则排除", () => {
+    const patterns = extractUrlPatterns(["@match https://example.com/*", "@exclude https://example.com/admin/*"]);
+    const reduced = patterns.map(({ ruleType, ruleContent }) => ({ ruleType, ruleContent }));
+    // 匹配 include 但被 exclude 排除
+    const code1 = embeddedPatternCheckerString('"https://example.com/admin/settings"', JSON.stringify(reduced));
+    expect(eval(code1)).toBe(false);
+    // 匹配 include 且不被 exclude 排除
+    const code2 = embeddedPatternCheckerString('"https://example.com/home"', JSON.stringify(reduced));
+    expect(eval(code2)).toBe(true);
+  });
+
+  it.concurrent("glob include 匹配", () => {
+    const patterns = extractUrlPatterns(["@include *example*"]);
+    const reduced = patterns.map(({ ruleType, ruleContent }) => ({ ruleType, ruleContent }));
+    const code = embeddedPatternCheckerString('"https://example.com/page"', JSON.stringify(reduced));
+    expect(eval(code)).toBe(true);
+  });
+
+  it.concurrent("glob include 不匹配", () => {
+    const patterns = extractUrlPatterns(["@include *example*"]);
+    const reduced = patterns.map(({ ruleType, ruleContent }) => ({ ruleType, ruleContent }));
+    const code = embeddedPatternCheckerString('"https://other.com/page"', JSON.stringify(reduced));
+    expect(eval(code)).toBe(false);
+  });
+
+  it.concurrent("glob exclude 排除", () => {
+    const patterns = extractUrlPatterns(["@include *example*", "@exclude *admin*"]);
+    const reduced = patterns.map(({ ruleType, ruleContent }) => ({ ruleType, ruleContent }));
+    const code = embeddedPatternCheckerString('"https://example.com/admin"', JSON.stringify(reduced));
+    expect(eval(code)).toBe(false);
+  });
+
+  it.concurrent("regex include 匹配", () => {
+    const patterns = extractUrlPatterns(["@include /https?://example\\.com\\/.*/"]);
+    const reduced = patterns.map(({ ruleType, ruleContent }) => ({ ruleType, ruleContent }));
+    const code = embeddedPatternCheckerString('"https://example.com/page"', JSON.stringify(reduced));
+    expect(eval(code)).toBe(true);
+  });
+
+  it.concurrent("regex include 不匹配", () => {
+    const patterns = extractUrlPatterns(["@include /https?://example\\.com\\/.*/"]);
+    const reduced = patterns.map(({ ruleType, ruleContent }) => ({ ruleType, ruleContent }));
+    const code = embeddedPatternCheckerString('"https://other.com/page"', JSON.stringify(reduced));
+    expect(eval(code)).toBe(false);
+  });
+
+  it.concurrent("regex exclude 排除", () => {
+    const patterns = extractUrlPatterns(["@include /https?://example\\.com\\/.*/", "@exclude /\\/admin\\//"]);
+    const reduced = patterns.map(({ ruleType, ruleContent }) => ({ ruleType, ruleContent }));
+    const code = embeddedPatternCheckerString('"https://example.com/admin/settings"', JSON.stringify(reduced));
+    expect(eval(code)).toBe(false);
+  });
+
+  it.concurrent("混合规则（include + exclude）", () => {
+    const patterns = extractUrlPatterns(["@match https://example.com/*", "@include *test*", "@exclude /\\/secret\\//"]);
+    const reduced = patterns.map(({ ruleType, ruleContent }) => ({ ruleType, ruleContent }));
+    // match include 命中
+    const code1 = embeddedPatternCheckerString('"https://example.com/home"', JSON.stringify(reduced));
+    expect(eval(code1)).toBe(true);
+    // glob include 命中
+    const code2 = embeddedPatternCheckerString('"https://other.com/test"', JSON.stringify(reduced));
+    expect(eval(code2)).toBe(true);
+    // exclude 排除
+    const code3 = embeddedPatternCheckerString('"https://example.com/secret/data"', JSON.stringify(reduced));
+    expect(eval(code3)).toBe(false);
+  });
+});
+
+describe.concurrent("@exclude-match", () => {
+  const run = (lines: string[], url: string) => isUrlIncluded(url, extractUrlPatterns(lines));
+
+  it.concurrent("一条或多条 @exclude-match 解析为 match pattern 排除规则", () => {
+    const rules = extractUrlPatterns([
+      "@match *://*.example.com/*",
+      "@exclude-match https://example.com/admin/*",
+      "@exclude-match *://cdn.example.com/*",
+    ]);
+    expect(rules.slice(1)).toEqual([
+      {
+        ruleType: RuleType.MATCH_EXCLUDE,
+        ruleContent: ["https", "example.com", "admin/*"],
+        ruleTag: "exclude-match",
+        patternString: "https://example.com/admin/*",
+      },
+      {
+        ruleType: RuleType.MATCH_EXCLUDE,
+        ruleContent: ["*", "cdn.example.com", "*"],
+        ruleTag: "exclude-match",
+        patternString: "*://cdn.example.com/*",
+      },
+    ]);
+  });
+
+  it.concurrent("不命中 @exclude-match 的网址仍按 @match 执行", () => {
+    expect(
+      run(["@match *://*.example.com/*", "@exclude-match *://example.com/admin/*"], "https://example.com/home")
+    ).toBe(true);
+  });
+
+  it.concurrent("同时命中 @match 与 @exclude-match 时不执行，与声明顺序无关", () => {
+    const url = "https://example.com/admin/users";
+    expect(run(["@match *://example.com/*", "@exclude-match *://example.com/admin/*"], url)).toBe(false);
+    expect(run(["@exclude-match *://example.com/admin/*", "@match *://example.com/*"], url)).toBe(false);
+  });
+
+  it.concurrent("按 match pattern 的通配网域与 scheme 语义排除", () => {
+    const lines = ["@match *://*/*", "@exclude-match *://*.example.com/*", "@exclude-match https://secure.test/*"];
+    expect(run(lines, "https://example.com/")).toBe(false);
+    expect(run(lines, "http://a.b.example.com/x")).toBe(false);
+    expect(run(lines, "https://notexample.com/")).toBe(true);
+    expect(run(lines, "https://secure.test/page")).toBe(false);
+    expect(run(lines, "http://secure.test/page")).toBe(true);
+  });
+
+  it.concurrent("与 @match 相同的 TM 兼容写法：省略 scheme、端口、http*", () => {
+    expect(extractUrlPatterns(["@exclude-match www.example.com/*"])[0].patternString).toBe("*://www.example.com/*");
+    expect(extractUrlPatterns(["@exclude-match https://example.com:8080/*"])[0].patternString).toBe(
+      "https://example.com/*"
+    );
+    expect(extractUrlPatterns(["@exclude-match http*://example.com/*"])[0].patternString).toBe("*://example.com/*");
+  });
+
+  it.concurrent("不合法的 match pattern 直接丢弃，不退化为 @exclude 的 glob/正则", () => {
+    for (const value of ["/example\\.com/", "*example*", "https://exa*mple.com/*", "hello-world^^"]) {
+      expect(extractUrlPatterns([`@exclude-match ${value}`]), value).toEqual([]);
+    }
+    // 同一取值写成 @exclude 仍按 glob 生效
+    expect(extractUrlPatterns(["@exclude *example*"])[0].ruleType).toBe(RuleType.GLOB_EXCLUDE);
+  });
+
+  it.concurrent("嵌入式检查器（unwrap / early-start）同样排除，与声明顺序无关", () => {
+    const check = (lines: string[], url: string) => {
+      const reduced = extractUrlPatterns(lines).map(({ ruleType, ruleContent }) => ({ ruleType, ruleContent }));
+      return eval(embeddedPatternCheckerString(JSON.stringify(url), JSON.stringify(reduced)));
+    };
+    const url = "https://example.com/admin/users";
+    expect(check(["@include /example\\.com/", "@exclude-match *://example.com/admin/*"], url)).toBe(false);
+    expect(check(["@exclude-match *://example.com/admin/*", "@include /example\\.com/"], url)).toBe(false);
+    expect(check(["@include /example\\.com/", "@exclude-match *://example.com/admin/*"], "https://example.com/")).toBe(
+      true
     );
   });
 });
